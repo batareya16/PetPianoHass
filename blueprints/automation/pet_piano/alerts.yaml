@@ -1,0 +1,79 @@
+blueprint:
+  name: Pet Piano alerts
+  description: >
+    Run an action when the feeder's motor jams or its battery runs low while
+    it is not on the wall adapter.
+  domain: automation
+  source_url: https://github.com/batareya16/PetPianoHass/blob/main/blueprints/automation/pet_piano/alerts.yaml
+  input:
+    motor_jam:
+      name: Motor Jam sensor
+      selector:
+        entity:
+          filter:
+            - integration: pet_piano
+              domain: binary_sensor
+              device_class: problem
+    battery:
+      name: Battery sensor
+      selector:
+        entity:
+          filter:
+            - integration: pet_piano
+              domain: sensor
+              device_class: battery
+    wall_power:
+      name: Wall Power sensor
+      selector:
+        entity:
+          filter:
+            - integration: pet_piano
+              domain: binary_sensor
+              device_class: plug
+    battery_threshold:
+      name: Low battery threshold
+      default: 20
+      selector:
+        number:
+          min: 5
+          max: 50
+          unit_of_measurement: "%"
+    notify_action:
+      name: Notification
+      description: Action to run. The text is in the `message` variable.
+      default: []
+      selector:
+        action: {}
+
+mode: queued
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    entity_id: !input motor_jam
+    to: "on"
+    id: jam
+  - trigger: numeric_state
+    entity_id: !input battery
+    below: !input battery_threshold
+    id: battery
+
+conditions:
+  - condition: or
+    conditions:
+      - condition: trigger
+        id: jam
+      - condition: state
+        entity_id: !input wall_power
+        state: "off"
+
+actions:
+  - variables:
+      message: >-
+        {% if trigger.id == 'jam' -%}
+          Pet Piano: the dispenser motor is jammed. Clear the blockage and press "Clear Motor Jam".
+        {%- else -%}
+          Pet Piano: battery is low ({{ trigger.to_state.state }}%) and it is running without the wall adapter.
+        {%- endif %}
+  - choose: []
+    default: !input notify_action

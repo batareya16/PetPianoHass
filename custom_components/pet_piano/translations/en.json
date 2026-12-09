@@ -28,5 +28,21 @@
         }
       }
     }
+  },
+  "services": {
+    "feed": {
+      "name": "Feed",
+      "description": "Dispense one or more portions, confirming each one with the device's own counter. Returns how many were dispensed.",
+      "fields": {
+        "portions": {
+          "name": "Portions",
+          "description": "How many portions to dispense (1-10)."
+        },
+        "device_id": {
+          "name": "Device",
+          "description": "Pet Piano to feed. Optional when only one is set up."
+        }
+      }
+    }
   }
 }

@@ -25,6 +25,7 @@ from bleak_retry_connector import BleakClientWithServiceCache, establish_connect
 from homeassistant.components.bluetooth import async_ble_device_from_address
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -58,6 +59,9 @@ MAX_SOFT_FAILURES = 3        # keep last data through this many failed polls
 CLOCK_DRIFT_LIMIT = 120      # seconds before the device clock is re-synced
 CLOCK_SYNC_COOLDOWN = 600    # never re-sync more often than this
 SAVE_DELAY = 10
+FEED_CONFIRM_TIMEOUT = 45    # seconds to wait for the counter to move after a dispense
+FEED_POLL = 1.5
+MAX_FEED_PORTIONS = 10
 
 Modifier = Callable[[int], int]
 
@@ -200,6 +204,10 @@ class PetPianoCoordinator(DataUpdateCoordinator[p.PetPianoState]):
             current = p.set_field(current, p.C1_MANUAL_DISPENSE, 0)
         new = modifier(current)
         if dispense:
+            if p.get_field(current, p.C1_MANUAL_DISPENSE):
+                # still latched from an earlier request: drop it first so the 0->1 edge is seen
+                await self._write_char(client, uuid, p.set_field(current, p.C1_MANUAL_DISPENSE, 0))
+                await asyncio.sleep(0.3)
             new = p.set_field(new, p.C1_MANUAL_DISPENSE, 1)
         if new == current and not dispense:
             return current
@@ -305,6 +313,41 @@ class PetPianoCoordinator(DataUpdateCoordinator[p.PetPianoState]):
 
     async def async_dispense_now(self) -> None:
         await self._async_write(CHAR1_UUID, lambda w: w, dispense=True)
+
+    async def async_feed(self, portions: int) -> int:
+        """Dispense `portions` one by one, confirming each via the device counter.
+
+        The firmware enforces its own cooldown between releases, so we only
+        request the next portion after the counter proved the last one dropped.
+        Returns the number confirmed; raises if one is not confirmed in time.
+        """
+        portions = max(1, min(int(portions), MAX_FEED_PORTIONS))
+        done = 0
+        try:
+            async with self._session() as client:
+                for _ in range(portions):
+                    word = await self._read_char(client, CHAR1_UUID)
+                    if p.get_field(word, p.C1_MOTOR_JAM):
+                        raise HomeAssistantError(f"Motor jam, {done} of {portions} portions dispensed")
+                    before = p.get_field(word, p.C1_PORTIONS)
+                    await self._modify(client, CHAR1_UUID, lambda w: w, dispense=True)
+                    deadline = monotonic_time.monotonic() + FEED_CONFIRM_TIMEOUT
+                    while True:
+                        await asyncio.sleep(FEED_POLL)
+                        word = await self._read_char(client, CHAR1_UUID)
+                        if p.get_field(word, p.C1_MOTOR_JAM):
+                            raise HomeAssistantError(f"Motor jam, {done} of {portions} portions dispensed")
+                        if p.get_field(word, p.C1_PORTIONS) != before:
+                            break
+                        if monotonic_time.monotonic() > deadline:
+                            raise HomeAssistantError(
+                                f"Portion not confirmed by the device, {done} of {portions} dispensed"
+                            )
+                    done += 1
+                    self.async_set_updated_data(self._ingest({**self._words, "c1": word}))
+        except (BleakError, TimeoutError, UpdateFailed) as err:
+            raise UpdateFailed(f"Pet Piano feed failed after {done} of {portions}: {err}") from err
+        return done
 
     async def async_clear_motor_jam(self) -> None:
         await self._async_write(CHAR1_UUID, fields((p.C1_MOTOR_JAM, 0)))

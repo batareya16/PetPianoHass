@@ -1,0 +1,15 @@
+feed:
+  fields:
+    portions:
+      required: true
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 10
+          mode: box
+    device_id:
+      required: false
+      selector:
+        device:
+          integration: pet_piano

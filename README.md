@@ -89,6 +89,23 @@ Every dispense fires a `pet_piano_fed` event (`portions`, `portions_today`, `por
 
 ---
 
+## Services and blueprints
+
+**`pet_piano.feed`** dispenses `portions` (1-10) one by one. Each portion is confirmed by the device's own counter before the next is requested, so the firmware's cooldown between releases is respected. It stops on a motor jam or if a portion is not confirmed within 45 s, and returns `{dispensed: N}`.
+
+```yaml
+action: pet_piano.feed
+data:
+  portions: 3
+```
+
+**Blueprints** in [`blueprints/automation/pet_piano/`](blueprints/automation/pet_piano) (HACS does not install blueprints; import them via *Settings → Automations → Blueprints → Import* or copy the files):
+
+- `alerts.yaml`: motor jam, and low battery while off the wall adapter
+- `not_fed.yaml`: nothing dispensed for N hours
+
+---
+
 ## Lovelace Card (optional)
 
 A custom dashboard card is included that shows all important info at a glance with a dispense button and schedule overview.
