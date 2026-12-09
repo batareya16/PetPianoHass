@@ -59,6 +59,8 @@ MAX_SOFT_FAILURES = 3        # keep last data through this many failed polls
 CLOCK_DRIFT_LIMIT = 120      # seconds before the device clock is re-synced
 CLOCK_SYNC_COOLDOWN = 600    # never re-sync more often than this
 SAVE_DELAY = 10
+WRITE_SETTLE = 0.5           # let the device apply the write before reading it back
+OP_TIMEOUT = 40              # one BLE operation (connect + I/O) must finish within this
 FEED_CONFIRM_TIMEOUT = 45    # seconds to wait for the counter to move after a dispense
 FEED_POLL = 1.5
 MAX_FEED_PORTIONS = 10
@@ -190,9 +192,25 @@ class PetPianoCoordinator(DataUpdateCoordinator[p.PetPianoState]):
         return {key: await self._read_char(client, uuid) for key, uuid in CHARS.items()}
 
     async def _write_char(self, client: BleakClient, uuid: str, value: int) -> None:
-        char = client.services.get_characteristic(uuid)
-        response = char is None or "write" in char.properties
-        await client.write_gatt_char(uuid, p.int_to_bytes(value), response=response)
+        """Write one word.
+
+        The firmware applies every write, but its handler answers a 4 byte value
+        with ATT error 0x0d (it checks for length 1 *after* acting on the data).
+        The official app ignores that status, and so must we: send without
+        response first (what the original integration did), and if the stack
+        refuses that, send with response and swallow the error.  Whether the
+        write took effect is decided by the read-back in `_modify`.
+        """
+        data = p.int_to_bytes(value)
+        try:
+            await client.write_gatt_char(uuid, data, response=False)
+            return
+        except BleakError as err:
+            _LOGGER.debug("Write without response to %s refused (%s), retrying with response", uuid[:8], err)
+        try:
+            await client.write_gatt_char(uuid, data, response=True)
+        except BleakError as err:
+            _LOGGER.debug("Write with response to %s answered with an error (expected 0x0d): %s", uuid[:8], err)
 
     async def _modify(
         self, client: BleakClient, uuid: str, modifier: Modifier, *, dispense: bool = False
@@ -212,15 +230,16 @@ class PetPianoCoordinator(DataUpdateCoordinator[p.PetPianoState]):
         if new == current and not dispense:
             return current
         await self._write_char(client, uuid, new)
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(WRITE_SETTLE)
         back = await self._read_char(client, uuid)
-        keep = ~p.C1_MANUAL_DISPENSE.mask if uuid == CHAR1_UUID else 0xFFFFFFFF
-        if (back ^ new) & keep & 0xFFFFFFFF:
-            _LOGGER.warning(
-                "Pet Piano %s write not applied: wrote %08x, read back %08x",
-                uuid[:8],
-                new,
-                back,
+        _LOGGER.info("Pet Piano write %s: %08x -> wrote %08x, read back %08x", uuid[:8], current, new, back)
+        # only the bits we changed count: the clock ticks and the counters move on their own
+        changed = (new ^ current) & 0xFFFFFFFF
+        if uuid == CHAR1_UUID:
+            changed &= ~p.C1_MANUAL_DISPENSE.mask
+        if uuid != CHAR2_UUID and (back ^ new) & changed:
+            raise HomeAssistantError(
+                f"Pet Piano did not apply the write to {uuid[:8]}: wrote {new:08x}, read back {back:08x}"
             )
         return back
 
@@ -285,7 +304,7 @@ class PetPianoCoordinator(DataUpdateCoordinator[p.PetPianoState]):
 
     async def _async_update_data(self) -> p.PetPianoState:
         try:
-            async with self._session() as client:
+            async with asyncio.timeout(OP_TIMEOUT), self._session() as client:
                 words = await self._read_all(client)
                 state = self._ingest(words)
                 if self._clock_needs_sync(state):
@@ -304,7 +323,7 @@ class PetPianoCoordinator(DataUpdateCoordinator[p.PetPianoState]):
 
     async def _async_write(self, uuid: str, modifier: Modifier, *, dispense: bool = False) -> None:
         try:
-            async with self._session() as client:
+            async with asyncio.timeout(OP_TIMEOUT), self._session() as client:
                 back = await self._modify(client, uuid, modifier, dispense=dispense)
         except (BleakError, TimeoutError, UpdateFailed) as err:
             raise UpdateFailed(f"Pet Piano write failed: {err}") from err

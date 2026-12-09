@@ -102,6 +102,10 @@ Everything below comes from the code, not from log strings.
 - **Writes are diffs.** A write is XOR-ed with the word stored at the last read/write and the firmware acts only on
   the *changed* bits (`FUN_400dbd88`). Always read, change your bits, write back. A manual-dispense bit that is
   still 1 in the last read does nothing when written as 1 again: clear it first.
+- **Writes always answer ATT error 0x0d.** The handler assembles the big-endian value from the received bytes and applies it
+  first, then returns "invalid attribute value length" because it expects 1 byte. The official app logs
+  "Failed to Write characteristic" and carries on; a client must treat the error as success and verify by reading back.
+  Write-without-response avoids the error (the characteristic does not advertise it, but the ATT server accepts it).
 - **RTC writes** replace the whole clock (`FUN_400da2c0`); the hour is kept as 1-12 plus the PM bit.
 - **Power source.** The battery task samples a GPIO (pin 4): low -> power-source bit = 1 ("on batteries") and the ADC
   battery level is measured; high -> bit = 0 and the level is **not** updated (stale or 0 after boot).
