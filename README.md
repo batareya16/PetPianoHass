@@ -16,21 +16,30 @@ Pet Piano is a device that sits in front of your cat. It plays melodies and rewa
 
 | Entity | Type | Description |
 |---|---|---|
-| Battery | Sensor | Battery level in % |
-| Portions Today | Sensor | How many portions have been dispensed today |
-| Grams Today | Sensor | Grams of food dispensed today (portions × grams_per_portion) |
-| Mode | Sensor | Current operating mode (Normal / Tutor / Concert) |
-| Device Time | Sensor | Internal RTC clock of the device |
-| Meal 1 / 2 / 3 Time | Time | Set scheduled feeding time for each meal slot (rounded to :00 / :15 / :30 / :45) |
-| Motor Jam | Binary Sensor | True if the dispenser motor is stuck |
-| Wall Power | Binary Sensor | True if running on AC adapter |
-| Schedule Active | Binary Sensor | True if the feeding schedule is enabled |
-| Meal 1 / 2 / 3 Active | Binary Sensor | True if each meal slot is enabled |
-| Schedule | Switch | Enable or disable the feeding schedule |
+| Battery | Sensor | Battery level % (unknown while on the wall adapter, the device reports 0) |
+| Portions Today | Sensor | Portions dispensed since local midnight, counted by the integration |
+| Grams Today | Sensor | Portions Today × grams per portion |
+| Portions Total | Sensor | Lifetime counter, survives device resets and HA restarts (`total_increasing`) |
+| Last Fed | Sensor | Timestamp of the last dispense |
+| Mode | Sensor / Select | Normal / Tutor / Concert |
+| Meal 1 / 2 / 3 Time | Sensor / Time | Scheduled time (quarter-hour resolution) |
+| Meal 1 / 2 / 3 | Switch | Enable each meal slot |
+| Schedule | Switch | Enable / disable all meal slots (remembers which were on) |
+| Meal 1 / 2 / 3 Portion Size | Number | Portion size per meal (0–31) |
+| Max Portions Per Day | Number | Daily limit (255 = unlimited) |
 | Volume | Number | Speaker volume (0–7) |
-| Tutor Level | Number | Difficulty — how many keys the cat must press to get food (0–7) |
-| Mode | Select | Switch between Normal / Tutor / Concert modes |
-| Dispense Now | Button | Immediately dispense one portion |
+| Tutor Level | Number | Difficulty (0 = off, 1–7) |
+| Song Playback | Select | No custom song / custom song only / all songs |
+| Melody Assist, Double Note | Switch | Piano options |
+| Pet Birthday | Date | Stored on the device |
+| Motor Jam | Binary Sensor | Dispenser motor stuck |
+| Wall Power | Binary Sensor | Running on the AC adapter |
+| Dispense Now | Button | Dispense one portion |
+| Clear Motor Jam | Button | Clears the jam flag (what the app does after you fix it) |
+| Sync RTC | Button | Set the feeder clock from Home Assistant |
+| Device Time, Clock Drift, Device Portion Counter, Tutor Step, Raw CHAR1–4 | Diagnostic | For troubleshooting |
+
+Every dispense fires a `pet_piano_fed` event (`portions`, `portions_today`, `portions_total`, `mode`) you can use in automations.
 
 ### Modes explained
 
@@ -103,16 +112,20 @@ entity_prefix: pet_piano
 
 ## How it works
 
-The Pet Piano exposes a custom BLE GATT service with 4 characteristics. Each characteristic holds a 32-bit value packed with multiple bit-fields. The integration reads all four on every poll and writes back only when you change something.
+The Pet Piano exposes one BLE GATT service with 4 characteristics, each a big-endian 32-bit word of packed bit-fields (full map in [`docs/protocol.md`](docs/protocol.md), taken from the official Android app). The device has no notifications, so like the app the integration **holds a connection open and reads all four characteristics every 30 s**.
 
 | Characteristic | UUID | Contents |
 |---|---|---|
-| Settings 1 | `34333333-2222-2222-1111-111100000000` | Mode, battery, portions, motor status |
-| Settings 2 | `35333333-2222-2222-1111-111100000000` | Volume, meal sizes, max portions |
-| RTC Clock | `36333333-2222-2222-1111-111100000000` | Device time (seconds, minute, hour, AM/PM, day, month) |
-| Schedule | `37333333-2222-2222-1111-111100000000` | Three meal times with AM/PM and active flags |
+| Settings 1 | `34333333-2222-2222-1111-111100000000` | Mode, volume, daily limit, portion counter, tutor level, meal flags, motor jam |
+| Settings 2 | `35333333-2222-2222-1111-111100000000` | Meal sizes, custom song, birthday |
+| RTC Clock | `36333333-2222-2222-1111-111100000000` | Device date and time |
+| Schedule | `37333333-2222-2222-1111-111100000000` | Three meal times, battery, power source, double note |
 
-The integration polls every 60 seconds. On failed connections it retries up to 3 times with backoff, and keeps showing the last known values rather than marking the device unavailable.
+Writes are read-modify-write on a fresh read and verified by reading back, so only the bits you change are touched.
+
+**Feeding count.** The device's portion counter is 8-bit and resets on its own. The integration sums the increases between polls (a drop means "reset"), keeps its own per-day and lifetime totals, and stores them across restarts.
+
+**One connection at a time.** While Home Assistant holds the connection, the phone app cannot connect. In **Configure** you can turn off *Keep the Bluetooth connection open*; the integration then connects only for each poll.
 
 ---
 
@@ -128,7 +141,7 @@ To calibrate for your food:
 4. Weigh the result — that number in grams is your `grams_per_portion`
 5. Enter it in the options dialog and save
 
-The sensor updates immediately without restarting Home Assistant.
+The integration reloads when you save the options.
 
 Once you have accurate gram data, you can build a separate HA template sensor to track calories:
 ```yaml
@@ -147,14 +160,14 @@ template:
 **Device not found during setup**
 Make sure the Piano is turned on. The HA Bluetooth scanner needs to see an advertisement from the device before it shows up in the integration list. Try moving the Piano closer to the HA host and waiting 30 seconds.
 
-**Sensors show strange values after first install**
-The bit-field decoding is based on reverse engineering and may need minor calibration for your specific device firmware. Enable the hidden **Raw CHAR1 / CHAR2 / CHAR3 / CHAR4** diagnostic sensors (Settings → Devices → Pet Piano → entities) and share the hex values in a GitHub issue — we can update the decoding together.
+**Sensors show strange values**
+Enable the hidden **Raw CHAR1–4** diagnostic sensors and open an issue with the hex values. *Wall Power* follows the app's logic (power-source bit 1 = running on batteries); if it is inverted on your unit, tell us.
 
 **Frequent disconnections**
-The Pet Piano is designed for short BLE sessions (connect → read/write → disconnect). The integration respects this pattern. If disconnections still occur, try increasing the poll interval in `coordinator.py` (`SCAN_INTERVAL`).
+Use a Bluetooth proxy (ESPHome) or adapter close to the feeder. If the phone app keeps stealing the connection, or you want the app usable, disable *Keep the Bluetooth connection open* in Configure.
 
 **Motor Jam alert**
-Clear any blockage in the food dispenser and power-cycle the device. The flag resets automatically after the next successful dispense.
+Clear any blockage in the food dispenser and power-cycle the device. Press **Clear Motor Jam** afterwards.
 
 ---
 

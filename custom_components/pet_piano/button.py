@@ -1,39 +1,70 @@
 """Pet Piano buttons."""
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import PetPianoCoordinator, pet_piano_device_info
+from .coordinator import PetPianoCoordinator
+from .entity import PetPianoEntity
 
-BUTTONS = [
-    ButtonEntityDescription(
+
+@dataclass(frozen=True, kw_only=True)
+class PetPianoButtonDescription(ButtonEntityDescription):
+    press_fn: Callable[[PetPianoCoordinator], Awaitable[object]]
+
+
+BUTTONS: tuple[PetPianoButtonDescription, ...] = (
+    PetPianoButtonDescription(
         key="dispense_now",
         name="Dispense Now",
         icon="mdi:food-drumstick",
+        press_fn=lambda c: c.async_dispense_now(),
     ),
-]
+    PetPianoButtonDescription(
+        key="sync_rtc",
+        name="Sync RTC",
+        icon="mdi:clock-check",
+        entity_category=EntityCategory.CONFIG,
+        press_fn=lambda c: c.async_sync_rtc(),
+    ),
+    PetPianoButtonDescription(
+        key="clear_motor_jam",
+        name="Clear Motor Jam",
+        icon="mdi:wrench-check",
+        entity_category=EntityCategory.CONFIG,
+        press_fn=lambda c: c.async_clear_motor_jam(),
+    ),
+    PetPianoButtonDescription(
+        key="dump_gatt",
+        name="Scan GATT Table",
+        icon="mdi:bluetooth-audio",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        press_fn=lambda c: c.async_dump_gatt(),
+    ),
+)
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: PetPianoCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(PetPianoButton(coordinator, entry, desc) for desc in BUTTONS)
+    async_add_entities(PetPianoButton(coordinator, d) for d in BUTTONS)
 
 
-class PetPianoButton(CoordinatorEntity[PetPianoCoordinator], ButtonEntity):
-    _attr_has_entity_name = True
+class PetPianoButton(PetPianoEntity, ButtonEntity):
+    entity_description: PetPianoButtonDescription
 
-    def __init__(self, coordinator, entry, description):
-        super().__init__(coordinator)
+    def __init__(self, coordinator: PetPianoCoordinator, description: PetPianoButtonDescription) -> None:
+        super().__init__(coordinator, description.key)
         self.entity_description = description
-        self._attr_unique_id = f"{entry.entry_id}_{description.key}"
-        self._attr_device_info = pet_piano_device_info(entry.data["address"])
 
     async def async_press(self) -> None:
-        await self.coordinator.async_dispense_now()
+        await self.entity_description.press_fn(self.coordinator)

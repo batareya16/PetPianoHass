@@ -19,10 +19,13 @@
     "step": {
       "init": {
         "title": "Pet Piano Options",
+        "description": "Weigh one dispense on a kitchen scale for the grams sensor. With a persistent connection the phone app cannot connect to the feeder at the same time; turn it off to connect only for each poll.",
         "data": {
-          "grams_per_portion": "Grams per portion"
-        },
-        "description": "Weigh one dispense on a kitchen scale and enter the result. Leave blank to disable the Grams Today sensor."
+          "grams_per_portion": "Grams per portion",
+          "persistent_connection": "Keep the Bluetooth connection open",
+          "poll_interval": "Poll interval (seconds)",
+          "auto_sync_time": "Keep the feeder clock in sync"
+        }
       }
     }
   }

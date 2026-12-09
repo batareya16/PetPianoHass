@@ -1,72 +1,81 @@
 """Pet Piano switches."""
 from __future__ import annotations
 
-from homeassistant.components.switch import SwitchEntity
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from . import protocol as p
 from .const import DOMAIN
-from .coordinator import PetPianoCoordinator, pet_piano_device_info
+from .coordinator import PetPianoCoordinator
+from .entity import PetPianoEntity
+
+
+@dataclass(frozen=True, kw_only=True)
+class PetPianoSwitchDescription(SwitchEntityDescription):
+    value_fn: Callable[[p.PetPianoState], bool]
+    set_fn: Callable[[PetPianoCoordinator, bool], Awaitable[None]]
+
+
+SWITCHES: tuple[PetPianoSwitchDescription, ...] = (
+    PetPianoSwitchDescription(
+        key="schedule",
+        name="Schedule",
+        icon="mdi:calendar-clock",
+        value_fn=lambda d: d.schedule_active,
+        set_fn=lambda c, on: c.async_set_schedule_enabled(on),
+    ),
+    *(
+        PetPianoSwitchDescription(
+            key=f"meal{n}_switch",
+            name=f"Meal {n}",
+            icon="mdi:food",
+            value_fn=lambda d, n=n: d.meal_enabled[n],
+            set_fn=lambda c, on, n=n: c.async_set_meal_enabled(n, on),
+        )
+        for n in p.MEALS
+    ),
+    PetPianoSwitchDescription(
+        key="melody_assist",
+        name="Melody Assist",
+        icon="mdi:music-note-plus",
+        value_fn=lambda d: d.melody_assist,
+        set_fn=lambda c, on: c.async_set_melody_assist(on),
+    ),
+    PetPianoSwitchDescription(
+        key="double_note",
+        name="Double Note",
+        icon="mdi:music-note-eighth-dotted",
+        value_fn=lambda d: d.double_note,
+        set_fn=lambda c, on: c.async_set_double_note(on),
+    ),
+)
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: PetPianoCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([
-        PetPianoScheduleSwitch(coordinator, entry),
-        PetPianoMealSwitch(coordinator, entry, 1),
-        PetPianoMealSwitch(coordinator, entry, 2),
-        PetPianoMealSwitch(coordinator, entry, 3),
-    ])
+    async_add_entities(PetPianoSwitch(coordinator, d) for d in SWITCHES)
 
 
-class PetPianoScheduleSwitch(CoordinatorEntity[PetPianoCoordinator], SwitchEntity):
-    _attr_has_entity_name = True
-    _attr_name = "Schedule"
-    _attr_icon = "mdi:calendar-clock"
+class PetPianoSwitch(PetPianoEntity, SwitchEntity):
+    entity_description: PetPianoSwitchDescription
 
-    def __init__(self, coordinator, entry):
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_schedule"
-        self._attr_device_info = pet_piano_device_info(entry.data["address"])
+    def __init__(self, coordinator: PetPianoCoordinator, description: PetPianoSwitchDescription) -> None:
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
 
     @property
-    def is_on(self) -> bool | None:
-        if self.coordinator.data is None:
-            return None
-        return self.coordinator.data.schedule_enabled
+    def is_on(self) -> bool:
+        return self.entity_description.value_fn(self.coordinator.data)
 
     async def async_turn_on(self, **kwargs) -> None:
-        await self.coordinator.async_set_schedule_enabled(True)
+        await self.entity_description.set_fn(self.coordinator, True)
 
     async def async_turn_off(self, **kwargs) -> None:
-        await self.coordinator.async_set_schedule_enabled(False)
-
-
-class PetPianoMealSwitch(CoordinatorEntity[PetPianoCoordinator], SwitchEntity):
-    """Switch to enable/disable an individual meal slot."""
-
-    _attr_has_entity_name = True
-    _attr_icon = "mdi:food"
-
-    def __init__(self, coordinator, entry, meal: int):
-        super().__init__(coordinator)
-        self._meal = meal
-        self._attr_name = f"Meal {meal}"
-        self._attr_unique_id = f"{entry.entry_id}_meal{meal}_switch"
-        self._attr_device_info = pet_piano_device_info(entry.data["address"])
-
-    @property
-    def is_on(self) -> bool | None:
-        if self.coordinator.data is None:
-            return None
-        return getattr(self.coordinator.data, f"meal{self._meal}_active", False)
-
-    async def async_turn_on(self, **kwargs) -> None:
-        await self.coordinator.async_set_meal_active(self._meal, True)
-
-    async def async_turn_off(self, **kwargs) -> None:
-        await self.coordinator.async_set_meal_active(self._meal, False)
+        await self.entity_description.set_fn(self.coordinator, False)

@@ -1,8 +1,8 @@
 """Pet Piano binary sensors."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -12,15 +12,16 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from . import protocol as p
 from .const import DOMAIN
-from .coordinator import PetPianoCoordinator, PetPianoData, pet_piano_device_info
+from .coordinator import PetPianoCoordinator
+from .entity import PetPianoEntity
 
 
-@dataclass
+@dataclass(frozen=True, kw_only=True)
 class PetPianoBinarySensorDescription(BinarySensorEntityDescription):
-    value_fn: Callable[[PetPianoData], bool] = lambda d: False
+    value_fn: Callable[[p.PetPianoState], bool]
 
 
 BINARY_SENSORS: tuple[PetPianoBinarySensorDescription, ...] = (
@@ -34,31 +35,22 @@ BINARY_SENSORS: tuple[PetPianoBinarySensorDescription, ...] = (
         key="power_source",
         name="Wall Power",
         device_class=BinarySensorDeviceClass.PLUG,
-        value_fn=lambda d: d.power_source,
+        value_fn=lambda d: not d.battery_powered,
     ),
     PetPianoBinarySensorDescription(
         key="schedule_enabled",
         name="Schedule Active",
         icon="mdi:calendar-clock",
-        value_fn=lambda d: d.schedule_enabled,
+        value_fn=lambda d: d.schedule_active,
     ),
-    PetPianoBinarySensorDescription(
-        key="meal1_active",
-        name="Meal 1 Pending",
-        icon="mdi:food",
-        value_fn=lambda d: d.meal1_active,
-    ),
-    PetPianoBinarySensorDescription(
-        key="meal2_active",
-        name="Meal 2 Pending",
-        icon="mdi:food",
-        value_fn=lambda d: d.meal2_active,
-    ),
-    PetPianoBinarySensorDescription(
-        key="meal3_active",
-        name="Meal 3 Pending",
-        icon="mdi:food",
-        value_fn=lambda d: d.meal3_active,
+    *(
+        PetPianoBinarySensorDescription(
+            key=f"meal{n}_active",
+            name=f"Meal {n} Active",
+            icon="mdi:food",
+            value_fn=lambda d, n=n: d.meal_enabled[n],
+        )
+        for n in p.MEALS
     ),
 )
 
@@ -67,23 +59,18 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: PetPianoCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(
-        PetPianoBinarySensor(coordinator, entry, desc) for desc in BINARY_SENSORS
-    )
+    async_add_entities(PetPianoBinarySensor(coordinator, d) for d in BINARY_SENSORS)
 
 
-class PetPianoBinarySensor(CoordinatorEntity[PetPianoCoordinator], BinarySensorEntity):
+class PetPianoBinarySensor(PetPianoEntity, BinarySensorEntity):
     entity_description: PetPianoBinarySensorDescription
-    _attr_has_entity_name = True
 
-    def __init__(self, coordinator, entry, description):
-        super().__init__(coordinator)
+    def __init__(
+        self, coordinator: PetPianoCoordinator, description: PetPianoBinarySensorDescription
+    ) -> None:
+        super().__init__(coordinator, description.key)
         self.entity_description = description
-        self._attr_unique_id = f"{entry.entry_id}_{description.key}"
-        self._attr_device_info = pet_piano_device_info(entry.data["address"])
 
     @property
-    def is_on(self) -> bool | None:
-        if self.coordinator.data is None:
-            return None
+    def is_on(self) -> bool:
         return self.entity_description.value_fn(self.coordinator.data)

@@ -7,12 +7,17 @@
       "service_uuid": "60462f12-9543-9999-12c8-58b459a2712d"
     }
   ],
-  "codeowners": ["@batareya16"],
+  "codeowners": [
+    "@batareya16"
+  ],
   "config_flow": true,
-  "dependencies": ["bluetooth", "http"],
+  "dependencies": [
+    "bluetooth",
+    "http"
+  ],
   "documentation": "https://github.com/batareya16/PetPianoHass",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/batareya16/PetPianoHass/issues",
   "requirements": [],
-  "version": "1.0.0"
+  "version": "1.1.0"
 }
