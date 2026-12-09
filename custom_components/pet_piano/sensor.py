@@ -51,8 +51,8 @@ SENSORS: tuple[PetPianoSensorDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         device_class=SensorDeviceClass.BATTERY,
         state_class=SensorStateClass.MEASUREMENT,
-        # the device reports 0 while on the wall adapter
-        value_fn=lambda d, _c: None if (not d.battery_powered and d.battery == 0) else d.battery,
+        # the firmware only measures the battery while running on it, so the value is stale on the adapter
+        value_fn=lambda d, _c: d.battery if d.battery_powered else None,
     ),
     PetPianoSensorDescription(
         key="portions_today",

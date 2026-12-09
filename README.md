@@ -16,7 +16,7 @@ Pet Piano is a device that sits in front of your cat. It plays melodies and rewa
 
 | Entity | Type | Description |
 |---|---|---|
-| Battery | Sensor | Battery level % (unknown while on the wall adapter, the device reports 0) |
+| Battery | Sensor | Battery level %, only while running on batteries (the firmware does not measure it on the adapter) |
 | Portions Today | Sensor | Portions dispensed since local midnight, counted by the integration |
 | Grams Today | Sensor | Portions Today × grams per portion |
 | Portions Total | Sensor | Lifetime counter, survives device resets and HA restarts (`total_increasing`) |

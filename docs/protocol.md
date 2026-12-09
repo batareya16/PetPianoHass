@@ -68,7 +68,7 @@ Writes are read-modify-write of the whole word.
 | 29 | Double note |
 
 Meal hours are Java `Calendar.HOUR` (0–11) plus the PM bit, so 12:00 PM is stored as hour 0 + PM
-(real captures also show 12, so decode with `hour % 12`).
+(the RTC uses 1-12; decode both with `hour % 12`).
 
 ## Firmware (main.bin, built 2024-11-21)
 
@@ -90,6 +90,27 @@ FreeRTOS tasks: MainLogic, BLE, Motor, Audio, RTC, Keyboard (MCP23017 over I2C),
 - Motor jam: log messages show it first tries to free the rotor ("MOTOR JAM: FIXING"), then stops ("MOTOR JAMMED! Check the rotor and reset the device!").
 - The daily meal count is capped by `max_portion_daily`; further requests log "Number of meals exceeded".
 - Log message "Concert mode is active and it is currently not the feeding window": concert mode gates play to a feeding window (inferred from the message only).
+
+## Firmware internals (Ghidra, `main.bin`)
+
+Decompiled with Ghidra 12 (Xtensa); the image is wrapped into an ELF by segment first.
+Everything below comes from the code, not from log strings.
+
+- **Layout confirmed.** The read handler (`0x400dcd94`) packs CHAR1/CHAR4/CHAR2/CHAR3 from the device state with
+  exactly the shifts in this document (including meal flags at bits 27-29, jam 30, dispense 31, battery 21-27,
+  power 28, double note 29).
+- **Writes are diffs.** A write is XOR-ed with the word stored at the last read/write and the firmware acts only on
+  the *changed* bits (`FUN_400dbd88`). Always read, change your bits, write back. A manual-dispense bit that is
+  still 1 in the last read does nothing when written as 1 again: clear it first.
+- **RTC writes** replace the whole clock (`FUN_400da2c0`); the hour is kept as 1-12 plus the PM bit.
+- **Power source.** The battery task samples a GPIO (pin 4): low -> power-source bit = 1 ("on batteries") and the ADC
+  battery level is measured; high -> bit = 0 and the level is **not** updated (stale or 0 after boot).
+- **Portion counter** increments when the food-drop timer fires, i.e. per portion actually released, in every mode.
+  It is reset when the device clock reads **12:00 AM** (checked once per tick), so the device clock must be right.
+- **cs.pp** (custom melody): text file, one decimal note value per line, at most 25 lines, read with `atoi`.
+  Default melody: `8 5 1 5 8 13 17 15 13 5 7 8 8 8 17 15 13 12 10 12 13 13 8 5 1`. The pitch mapping of the values is
+  not decoded. `tools/make_cs_pp.py` writes a valid file.
+- **Config defaults** are in `[SavedVariables]` of `config.pp` (volume 4, custom_song 2, meals at 06:00 / 12:00 PM / 06:00 PM, size 1).
 
 ## What earlier notes got wrong
 
